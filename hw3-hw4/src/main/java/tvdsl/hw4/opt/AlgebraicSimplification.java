@@ -11,8 +11,7 @@ public class AlgebraicSimplification {
             for (int i = 0; i < b.instrs.size(); i++) {
                 Instr ins = b.instrs.get(i);
 
-                if (ins instanceof AssignBinOp) {
-                    AssignBinOp op = (AssignBinOp) ins;
+                if (ins instanceof AssignBinOp op) {
                     Instr newInstr = simplify(op);
 
                     if (newInstr != null) {
@@ -62,17 +61,14 @@ public class AlgebraicSimplification {
         return null;
     }
 
-    // Проверка, что операнд — это константа 0
     private static boolean isZero(Operand o) {
         return o instanceof ConstInt && ((ConstInt) o).value == 0;
     }
 
-    // Проверка, что операнд — это константа 1
     private static boolean isOne(Operand o) {
         return o instanceof ConstInt && ((ConstInt) o).value == 1;
     }
 
-    // Проверка, что два операнда — это одна и та же переменная (например, x - x)
     private static boolean operandEquals(Operand a, Operand b) {
         if (a instanceof VarRef && b instanceof VarRef) {
             return ((VarRef) a).name.equals(((VarRef) b).name);

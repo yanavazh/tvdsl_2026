@@ -1,3 +1,4 @@
+
 package tvdsl.hw4.opt;
 
 import tvdsl.hw4.cfg.BasicBlock;
@@ -7,10 +8,14 @@ import java.util.List;
 import java.util.Map;
 
 public class ConstantPropagation {
-    public static boolean optimize(List<BasicBlock> blocks) {
+    private final Map<String, Operand> env = new HashMap<>();
+
+    public boolean optimize(List<BasicBlock> blocks) {
         boolean changed = false;
+        env.clear();
+
         for (BasicBlock b : blocks) {
-            Map<String, Operand> env = new HashMap<>();
+            env.clear();
 
             for (int i = 0; i < b.instrs.size(); i++) {
                 Instr ins = b.instrs.get(i);
@@ -19,8 +24,8 @@ public class ConstantPropagation {
                     case AssignBinOp assignBinOp -> {
                         AssignBinOp binOp = assignBinOp;
 
-                        Operand newLeft = getConstOrVar(binOp.left, env);
-                        Operand newRight = getConstOrVar(binOp.right, env);
+                        Operand newLeft = getConstOrVar(binOp.left);
+                        Operand newRight = getConstOrVar(binOp.right);
 
                         if (newLeft != binOp.left || newRight != binOp.right) {
                             b.instrs.set(i, new AssignBinOp(binOp.dst, binOp.op, newLeft, newRight));
@@ -31,19 +36,33 @@ public class ConstantPropagation {
                         if (binOp.left instanceof ConstInt && binOp.right instanceof ConstInt) {
                             int l = ((ConstInt) binOp.left).value;
                             int r = ((ConstInt) binOp.right).value;
-                            int res = calculate(binOp.op, l, r);
-                            Operand c = new ConstInt(res);
+                            Operand c = calculate(binOp.op, l, r);
 
-                            b.instrs.set(i, new AssignConst(binOp.dst, c));
-                            addToEnv(binOp.dst, c, env);
-                            changed = true;
+                            if (c != null) {
+                                b.instrs.set(i, new AssignConst(binOp.dst, c));
+                                addToEnv(binOp.dst, c);
+                                changed = true;
+                            } else {
+                                removeFromEnv(binOp.dst);
+                            }
+                        } else if (binOp.left instanceof ConstBool && binOp.right instanceof ConstBool) {
+                            boolean l = ((ConstBool) binOp.left).value;
+                            boolean r = ((ConstBool) binOp.right).value;
+                            Operand c = calculateBool(binOp.op, l, r);
+                            if (c != null) {
+                                b.instrs.set(i, new AssignConst(binOp.dst, c));
+                                addToEnv(binOp.dst, c);
+                                changed = true;
+                            } else {
+                                removeFromEnv(binOp.dst);
+                            }
                         } else {
-                            removeFromEnv(binOp.dst, env);
+                            removeFromEnv(binOp.dst);
                         }
                     }
-                    case AssignConst c -> addToEnv(c.dst, c.c, env);
+                    case AssignConst c -> addToEnv(c.dst, c.c);
                     case AssignMov mov -> {
-                        Operand newSrc = getConstOrVar(mov.src, env);
+                        Operand newSrc = getConstOrVar(mov.src);
 
                         if (newSrc != mov.src) {
                             b.instrs.set(i, new AssignMov(mov.dst, newSrc));
@@ -51,53 +70,111 @@ public class ConstantPropagation {
                         }
 
                         if (newSrc instanceof ConstInt || newSrc instanceof ConstBool) {
-                            addToEnv(mov.dst, newSrc, env);
+                            addToEnv(mov.dst, newSrc);
                         } else {
-                            removeFromEnv(mov.dst, env);
+                            removeFromEnv(mov.dst);
                         }
                     }
-                    case null, default -> {
-                        if (ins instanceof AssignCall) {
-                            removeFromEnv(((AssignCall) ins).dst, env);
-                        } else if (ins instanceof AssignLoad) {
-                            removeFromEnv(((AssignLoad) ins).dst, env);
-                        } else if (ins instanceof AssignUnOp) {
-                            removeFromEnv(((AssignUnOp) ins).dst, env);
+                    case AssignCall call -> {
+                        List<Operand> args = replaceArgs(call.args);
+                        if (!args.equals(call.args)) {
+                            b.instrs.set(i, new AssignCall(call.dst, call.func, args));
+                            changed = true;
+                        }
+                        removeFromEnv(call.dst);
+                    }
+                    case MultiAssignCall call -> {
+                        List<Operand> args = replaceArgs(call.args);
+                        if (!args.equals(call.args)) {
+                            b.instrs.set(i, new MultiAssignCall(call.dsts, call.func, args));
+                            changed = true;
+                        }
+                        for (Operand dst : call.dsts) removeFromEnv(dst);
+                    }
+                    case AssignLoad load -> removeFromEnv(load.dst);
+                    case AssignUpdate update -> removeFromEnv(update.dst);
+                    case AssignUnOp unOp -> {
+                        Operand x = getConstOrVar(unOp.x);
+                        if (x != unOp.x) {
+                            b.instrs.set(i, new AssignUnOp(unOp.dst, unOp.op, x));
+                            changed = true;
+                        }
+                        if (x instanceof ConstBool c && unOp.op.equals("not")) {
+                            Operand result = new ConstBool(!c.value);
+                            b.instrs.set(i, new AssignConst(unOp.dst, result));
+                            addToEnv(unOp.dst, result);
+                            changed = true;
+                        } else removeFromEnv(unOp.dst);
+                    }
+                    case IfGoto jump -> {
+                        Operand cond = getConstOrVar(jump.cond);
+                        if (cond != jump.cond) {
+                            b.instrs.set(i, new IfGoto(cond, jump.label));
+                            changed = true;
                         }
                     }
+                    case Return ret -> {
+                        List<Operand> vals = replaceArgs(ret.vals);
+                        if (!vals.equals(ret.vals)) {
+                            b.instrs.set(i, new Return(vals));
+                            changed = true;
+                        }
+                    }
+                    default -> { }
                 }
             }
         }
         return changed;
     }
 
-    private static Operand getConstOrVar(Operand op, Map<String, Operand> env) {
+    private List<Operand> replaceArgs(List<Operand> args) {
+        List<Operand> result = new java.util.ArrayList<>();
+        for (Operand arg : args) result.add(getConstOrVar(arg));
+        return result;
+    }
+
+    private Operand getConstOrVar(Operand op) {
         if (op instanceof VarRef || op instanceof TempRef) {
             String name = (op instanceof VarRef) ? ((VarRef) op).name : ((TempRef) op).name;
-            if (env.containsKey(name)) {
-                return env.get(name);
-            }
+            if (env.containsKey(name)) return env.get(name);
         }
         return op;
     }
 
-    private static void addToEnv(Operand dst, Operand c, Map<String, Operand> env) {
+    private void addToEnv(Operand dst, Operand c) {
         if (dst instanceof VarRef) env.put(((VarRef) dst).name, c);
         if (dst instanceof TempRef) env.put(((TempRef) dst).name, c);
     }
 
-    private static void removeFromEnv(Operand dst, Map<String, Operand> env) {
+    private void removeFromEnv(Operand dst) {
         if (dst instanceof VarRef) env.remove(((VarRef) dst).name);
         if (dst instanceof TempRef) env.remove(((TempRef) dst).name);
     }
 
-    private static int calculate(String op, int l, int r) {
-        switch (op) {
-            case "+": return l + r;
-            case "-": return l - r;
-            case "*": return l * r;
-            case "/": return l / r;
-            default: return 0;
-        }
+    private Operand calculate(String op, int l, int r) {
+        return switch (op) {
+            case "+" -> new ConstInt(l + r);
+            case "-" -> new ConstInt(l - r);
+            case "*" -> new ConstInt(l * r);
+            case "/" -> r == 0 ? null : new ConstInt(l / r);
+            case "cmp_==" -> new ConstBool(l == r);
+            case "cmp_!=" -> new ConstBool(l != r);
+            case "cmp_>" -> new ConstBool(l > r);
+            case "cmp_<" -> new ConstBool(l < r);
+            case "cmp_>=" -> new ConstBool(l >= r);
+            case "cmp_<=" -> new ConstBool(l <= r);
+            default -> null;
+        };
+    }
+
+    private Operand calculateBool(String op, boolean l, boolean r) {
+        return switch (op) {
+            case "and" -> new ConstBool(l && r);
+            case "or" -> new ConstBool(l || r);
+            case "->" -> new ConstBool(!l || r);
+            case "cmp_==" -> new ConstBool(l == r);
+            case "cmp_!=" -> new ConstBool(l != r);
+            default -> null;
+        };
     }
 }
