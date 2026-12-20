@@ -1,0 +1,28 @@
+MODULE main
+
+VAR
+  state : {idle, request, waiting, ack, reject, timeout};
+
+ASSIGN
+  init(state) := idle;
+
+  next(state) :=
+    case
+      state = idle : request;
+      state = request : waiting;
+      state = waiting : {waiting, ack, reject, timeout};
+      state = ack : idle;
+      state = reject : idle;
+      state = timeout : idle;
+    esac;
+
+LTLSPEC G (state = ack -> X (state = idle))
+
+LTLSPEC G (state = reject -> X (state = idle))
+
+LTLSPEC G (state = timeout -> X (state = idle))
+
+LTLSPEC G (state = request -> F ((state = ack) | (state = reject) | (state = timeout)))
+
+CTLSPEC EF (state = ack)
+
