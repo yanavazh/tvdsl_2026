@@ -3,18 +3,36 @@ package tvdsl.hw4.gen;
 import tvdsl.hw3.ast.*;
 import tvdsl.hw4.cfg.BasicBlock;
 import tvdsl.hw4.ir.*;
+import tvdsl.hw3.types.Type;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class IRGenVisitor extends Visitor<Void> {
-    private final List<BasicBlock> blocks = new ArrayList<>();
+    private List<BasicBlock> blocks = new ArrayList<>();
+    private final List<BasicBlock> allBlocks = new ArrayList<>();
+    private final List<FunctionIR> functions = new ArrayList<>();
     private BasicBlock current;
     private int lblId = 0, tmpId = 0;
     private Operand last;
 
     public List<BasicBlock> getBlocks() {
-        return blocks;
+        return allBlocks;
+    }
+
+    public IR getIR() {
+        return new IR(new ArrayList<>(functions));
+    }
+
+    private Type requireType(String name, String declared, Type inferred) {
+        Type t = inferred;
+        if (declared != null) {
+            t = declared.equals("int[]") ? Type.INT_ARRAY : Type.INT;
+        }
+        if (t == null || t == Type.ERROR) {
+            throw new IllegalStateException("Cannot determine type of variable '" + name + "'");
+        }
+        return t;
     }
 
     private BasicBlock newBlock() {
@@ -56,6 +74,8 @@ public class IRGenVisitor extends Visitor<Void> {
 
     @Override
     public Void visitProgram(Program p) {
+        functions.clear();
+        allBlocks.clear();
         for (Function f : p.functions) {
             f.accept(this);
         }
@@ -64,13 +84,34 @@ public class IRGenVisitor extends Visitor<Void> {
 
     @Override
     public Void visitFunction(Function f) {
+        blocks = new ArrayList<>();
         current = newBlock();
         f.body.accept(this);
         List<Operand> rets = new ArrayList<>();
-        for (VariableDef v : f.returns) {
-            rets.add(new VarRef(v.name));
+        for (VariableDef v : f.returns) rets.add(new VarRef(v.name));
+        if (!current.hasTerminator()) emit(new Return(rets));
+
+        List<VariableInfo> params = new ArrayList<>();
+        List<VariableInfo> returns = new ArrayList<>();
+        List<VariableInfo> variables = new ArrayList<>();
+        for (VariableDef v : f.params) {
+            VariableInfo info = new VariableInfo(v.name,
+                    requireType(v.name, v.type, v.getType()));
+            params.add(info); variables.add(info);
         }
-        emit(new Return(rets));
+        for (VariableDef v : f.returns) {
+            VariableInfo info = new VariableInfo(v.name,
+                    requireType(v.name, v.type, v.getType()));
+            returns.add(info);
+            if (variables.stream().noneMatch(x -> x.name.equals(info.name))) variables.add(info);
+        }
+        for (LocalVarDef v : f.uses) {
+            VariableInfo info = new VariableInfo(v.name,
+                    requireType(v.name, v.type, v.getType()));
+            if (variables.stream().noneMatch(x -> x.name.equals(info.name))) variables.add(info);
+        }
+        functions.add(new FunctionIR(f.name, params, returns, variables, blocks.getFirst(), new ArrayList<>(blocks)));
+        allBlocks.addAll(blocks);
         return null;
     }
 

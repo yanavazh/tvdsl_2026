@@ -155,6 +155,12 @@ public class RegisterAllocator {
                     }
                 }
 
+                for (int d = 0; d < destinations.size(); d++) {
+                    for (int other = d + 1; other < destinations.size(); other++) {
+                        addEdge(destinations.get(d), destinations.get(other));
+                    }
+                }
+
                 destinations.forEach(live::remove);
 
                 for (Operand op : uses(ins)) {
